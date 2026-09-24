@@ -1,0 +1,10 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Refactors>
+  <Renames>
+    <RenamedType>
+      <Type guid="951c7c99-8bad-4c77-9387-8af72a2af07b">M_HMIZONEVISU_P_0</Type>
+      <From>AHmiZoneVisu_P_0</From>
+      <To>AHmiZoneVisu_P_0</To>
+    </RenamedType>
+  </Renames>
+</Refactors>

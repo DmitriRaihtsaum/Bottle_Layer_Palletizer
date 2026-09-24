@@ -1,0 +1,33 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <DUT Name="PalletizerMode" Id="{8c22c621-08a5-42ad-972c-5eaca812875b}">
+    <Declaration><![CDATA[{attribute 'qualified_only'}
+{attribute 'strict'}
+{attribute 'to_string'}
+TYPE PalletizerMode :
+(
+    // System Base States
+    Standby                      := 0,
+    Init                         := 10,
+    Stopped                      := 20,
+
+    // Automatic Palletizing Mode
+    InfeedModeWithOpenStoppers   := 30,
+    InfeedModeCloseBackStopper_1 := 40,
+    CloseInfeedStopper_1         := 50,
+    MoveRowToPallet_1            := 60,
+    MovePalletOut                := 70,
+    PalletizerAxisToHomePos      := 80,
+    StopperSelector              := 90,
+
+    // Pass-Through Mode
+    PassMode_OpenAll             := 200,
+    PassMode_CloseInfeedStopper  := 210,
+
+    // Completion & Diagnostics
+    CycleIsDone                  := 500,
+    Fault                        := 999
+);
+END_TYPE]]></Declaration>
+  </DUT>
+</TcPlcObject>

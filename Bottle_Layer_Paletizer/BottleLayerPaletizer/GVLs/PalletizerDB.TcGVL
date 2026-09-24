@@ -1,0 +1,10 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <GVL Name="PalletizerDB" Id="{6c90ce8b-278a-44f5-a39a-d73ae443c02b}">
+    <Declaration><![CDATA[{attribute 'qualified_only'}
+VAR_GLOBAL
+	SPWorkParameters : ty_Parameters;
+	CurrentData : ty_PalletazerDb;
+END_VAR]]></Declaration>
+  </GVL>
+</TcPlcObject>

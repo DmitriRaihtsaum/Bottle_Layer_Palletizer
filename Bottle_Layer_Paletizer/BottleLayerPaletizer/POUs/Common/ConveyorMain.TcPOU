@@ -1,0 +1,381 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="ConveyorMain" Id="{494ea92b-ca84-46be-8352-30e7162b07f1}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK ConveyorMain
+VAR_INPUT
+    bStartPushButton          		: BOOL;
+    bStopPushButton           		: BOOL;
+    bResetPushButton          		: BOOL;
+    bTestMode                 		: BOOL;
+    InfeedBottleCounterSensor 		: R_TRIG;
+	MovePalletForwardZoneOccupied  	: BOOL;
+	NextStep :R_trig;
+END_VAR
+
+VAR_OUTPUT
+    bIsRunning_out            : BOOL;
+END_VAR
+
+VAR
+    bIsRunning                : BOOL;
+    bStepInit                 : BOOL := TRUE;
+    bCylinderChange           : BOOL;
+
+    eCurrentStep              : PalletizerMode := PalletizerMode.Standby;
+    eNextStep                 : PalletizerMode := PalletizerMode.Standby;
+    ePrevStep                 : PalletizerMode := PalletizerMode.Standby;
+
+    fbStepTimer1              : TON;
+    fbStepTimer2              : TON;
+
+
+
+    fbMotorConveyor           : Fb_Motor_Contactor;
+    fbPusherAxis              : fbMotorAxisDummy;
+
+    fbInfeedStopper_1         : Fb_CylinderDualAction_5_3;
+    fbEndStopper_1            : Fb_CylinderDualAction_5_3;
+    fbEndStopper_2            : Fb_CylinderDualAction_5_3;
+	bBottlesOntheConveyor 	  : BOOL; 
+	
+	HmiVisu_Zone_P0 : BOOL; 	
+	HmiVisu_Zone_P1 : BOOL; 
+	HmiVisu_Zone_P2 : BOOL; 
+END_VAR]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[//=============================================================================
+// Dmitri Raihtsaum - Copyright 2026
+// Created By:     Dmitri Raihtsaum
+//-----------------------------------------------------------------------------
+// Tested with:    TwinCAT 3
+// Engineering:   TwinCAT 3
+// Functionality: Conveyor Palletizer
+// Date:          22.09.2026
+// Rev:           0.2
+//=============================================================================
+
+InfeedBottleCounterSensor();
+
+// -----------------------------------------------------------------------------
+// 1. Test Parameters
+// -----------------------------------------------------------------------------
+PalletizerDB.SPWorkParameters.iRowsAmmout := 6;
+PalletizerDB.SPWorkParameters.iBottlemmoutInRow := 5;
+PalletizerDB.SPWorkParameters.useTreeAlignerCylinder := TRUE;
+
+// -----------------------------------------------------------------------------
+// 2. Control Logic (Start/Stop)
+// -----------------------------------------------------------------------------
+IF bStartPushButton THEN 
+    bIsRunning := TRUE; 
+END_IF;
+
+IF bStopPushButton THEN 
+    bIsRunning := FALSE; 
+END_IF;
+
+// -----------------------------------------------------------------------------
+// 3. State Machine 
+// -----------------------------------------------------------------------------
+CASE eCurrentStep OF 
+
+    // -------------------------------------------------------------------------
+    PalletizerMode.Standby:
+        PalletizerDB.CurrentData.iBottlesInRow := 0;
+        PalletizerDB.CurrentData.iRowAmmount := 0;
+        Stop_all(); 
+        AllTimersReset();
+        AHmiZoneVisu_P_0();
+
+        IF bIsRunning THEN 
+            eNextStep := PalletizerMode.Init; 
+        END_IF;
+
+    // -------------------------------------------------------------------------
+    PalletizerMode.Init:
+        IF ePrevStep <> eCurrentStep THEN        
+            fbInfeedStopper_1.Extend();
+            fbEndStopper_1.Retract();
+            fbEndStopper_2.Retract();
+            fbMotorConveyor.Start();
+        END_IF; 
+
+        fbStepTimer1(IN := TRUE, PT := T#4S);
+
+        IF fbStepTimer1.Q THEN 
+            eNextStep := PalletizerMode.Stopped; 
+        END_IF;
+
+    // -------------------------------------------------------------------------
+    PalletizerMode.Stopped:
+        IF ePrevStep <> eCurrentStep THEN
+            bIsRunning := FALSE; 
+            
+            fbInfeedStopper_1.Retract();
+            fbEndStopper_1.Retract();
+            fbEndStopper_2.Retract();
+            fbMotorConveyor.STOP();
+            // Step entry initialization
+        END_IF; 
+
+        IF bIsRunning THEN 
+            eNextStep := PalletizerMode.InfeedModeCloseBackStopper_1; 
+        END_IF;
+
+    // -------------------------------------------------------------------------
+    PalletizerMode.InfeedModeCloseBackStopper_1:
+        IF ePrevStep <> eCurrentStep THEN             
+            AHmiZoneVisu_P_0();
+        END_IF;
+
+        Collect_Stopper();
+
+        IF InfeedBottleCounterSensor.Q THEN 
+            PalletizerDB.CurrentData.iBottlesInRow := PalletizerDB.CurrentData.iBottlesInRow + 1;
+        END_IF;
+
+        IF (PalletizerDB.CurrentData.iBottlesInRow >= PalletizerDB.SPWorkParameters.iBottlemmoutInRow) THEN 
+            eNextStep := PalletizerMode.CloseInfeedStopper_1;
+        END_IF;
+
+    // -------------------------------------------------------------------------
+    PalletizerMode.CloseInfeedStopper_1: 
+        IF ePrevStep <> eCurrentStep THEN           
+            Stop_all();
+        END_IF;
+
+        IF PalletizerDB.CurrentData.iRowAmmount >= PalletizerDB.SPWorkParameters.iRowsAmmout THEN 
+            fbStepTimer1(IN := TRUE, PT := T#2S);          
+            IF NOT MovePalletForwardZoneOccupied AND fbStepTimer1.Q THEN           
+                eNextStep := PalletizerMode.MovePalletOut;
+            END_IF;
+        ELSE 
+            fbStepTimer1(IN := TRUE, PT := T#2S);
+            IF fbStepTimer1.Q THEN 
+                eNextStep := PalletizerMode.MoveRowToPallet_1;
+            END_IF;
+        END_IF;
+
+    // -------------------------------------------------------------------------
+    PalletizerMode.MoveRowToPallet_1:
+        IF ePrevStep <> eCurrentStep THEN          
+            AHmiZoneVisu_P_1();
+            PalletizerDB.CurrentData.iRowAmmount := PalletizerDB.CurrentData.iRowAmmount + 1;
+            PalletizerDB.CurrentData.iBottlesInRow := 0;
+        END_IF;
+
+        Pusher_PushBottlesOutToLineByLine();
+
+        IF fbPusherAxis.bTarget_Reached THEN 
+            eNextStep := PalletizerMode.PalletizerAxisToHomePos; 
+        END_IF;
+
+    // -------------------------------------------------------------------------
+    PalletizerMode.MovePalletOut:
+        IF ePrevStep <> eCurrentStep THEN 
+            AHmiZoneVisu_P_2();
+            PalletizerDB.CurrentData.iBottlesInRow := 0;        
+            PalletizerDB.CurrentData.iRowAmmount := 0;
+        END_IF;
+
+        Pusher_PushOutPallet();
+
+        IF fbPusherAxis.bTarget_Reached THEN 
+            eNextStep := PalletizerMode.PalletizerAxisToHomePos; 
+        END_IF;
+
+    // -------------------------------------------------------------------------
+    PalletizerMode.PalletizerAxisToHomePos:
+        IF ePrevStep <> eCurrentStep THEN 
+           //Empty
+        END_IF;
+
+        PusherMoveAxisHome();
+
+        IF fbPusherAxis.bTarget_Reached THEN 
+            IF PalletizerDB.SPWorkParameters.useTreeAlignerCylinder THEN 
+                bCylinderChange := NOT bCylinderChange;
+            END_IF;
+            eNextStep := PalletizerMode.InfeedModeCloseBackStopper_1; 
+        END_IF;
+
+    // -------------------------------------------------------------------------
+    PalletizerMode.PassMode_OpenAll:
+        IF bStepInit THEN 
+            fbInfeedStopper_1.Retract();
+            fbEndStopper_1.Retract();
+            fbEndStopper_2.Retract();
+            fbMotorConveyor.Start();
+        END_IF;
+
+        fbStepTimer1(IN := TRUE, PT := T#4S);
+
+        IF fbStepTimer1.Q THEN 
+            // Logic upon timer completion
+        END_IF;
+
+    // -------------------------------------------------------------------------
+    PalletizerMode.PassMode_CloseInfeedStopper:
+        // Pass-through mode logic
+
+END_CASE;
+
+// -----------------------------------------------------------------------------
+// 4. Step Transition
+// -----------------------------------------------------------------------------
+IF bResetPushButton AND NOT bIsRunning THEN
+    eNextStep := PalletizerMode.Standby;
+END_IF;
+
+// Timer Reset step change
+IF eCurrentStep <> ePrevStep THEN
+    AllTimersReset();
+END_IF;
+
+ePrevStep := eCurrentStep; 
+eCurrentStep := eNextStep;
+
+// -----------------------------------------------------------------------------
+// 5. Hardware & Sub-Block Execution
+// -----------------------------------------------------------------------------
+HardwareCall();
+
+// -----------------------------------------------------------------------------
+// 6. Output & HMI Status Mapping
+// -----------------------------------------------------------------------------
+bIsRunning_out := bIsRunning;
+
+bBottlesOntheConveyor := (PalletizerDB.CurrentData.iBottlesInRow > 0);]]></ST>
+    </Implementation>
+    <Method Name="AHmiZoneVisu_P_0" Id="{951c7c99-8bad-4c77-9387-8af72a2af07b}">
+      <Declaration><![CDATA[METHOD AHmiZoneVisu_P_0 : BOOL
+VAR_INPUT
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[HmiVisu_Zone_P0 :=TRUE;
+HmiVisu_Zone_P1 :=FALSE; 
+	HmiVisu_Zone_P2 :=FALSE;]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="AHmiZoneVisu_P_1" Id="{004d9017-e108-4869-bb64-3def3227a083}">
+      <Declaration><![CDATA[METHOD AHmiZoneVisu_P_1 : BOOL
+VAR_INPUT
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[HmiVisu_Zone_P0 :=FALSE;
+HmiVisu_Zone_P1 :=TRUE; 
+	HmiVisu_Zone_P2 :=FALSE;]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="AHmiZoneVisu_P_2" Id="{e54c7631-40f7-431b-bc45-e99bad09c284}">
+      <Declaration><![CDATA[METHOD AHmiZoneVisu_P_2 : BOOL
+VAR_INPUT
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[HmiVisu_Zone_P0 :=FALSE;
+HmiVisu_Zone_P1 :=FALSE; 
+HmiVisu_Zone_P2 :=True;]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="AllTimersReset" Id="{fc081527-3137-4e7b-81da-d16b97cfb13f}">
+      <Declaration><![CDATA[METHOD AllTimersReset : BOOL
+VAR_INPUT
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[ fbStepTimer1(IN := FALSE, PT := T#0MS);
+ fbStepTimer2(IN := FALSE, PT := T#0MS);]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="Collect_Stopper" Id="{49bdca92-45a4-4e6c-acb1-50f167612f6f}">
+      <Declaration><![CDATA[METHOD Collect_Stopper : BOOL
+VAR_INPUT
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[fbMotorConveyor.Start(); 											
+											
+   
+fbInfeedStopper_1.Retract();
+
+IF NOT bCylinderChange THEN  
+fbEndStopper_1.Extend();   
+fbEndStopper_2.Retract();  
+ELSE
+	fbEndStopper_1.Retract();
+	fbEndStopper_2.Extend();   
+  
+END_IF;]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="HardwareCall" Id="{4f6913f7-35d8-48bd-9abd-b5ddce445afa}">
+      <Declaration><![CDATA[METHOD HardwareCall : BOOL
+VAR_INPUT
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[fbMotorConveyor.MotorInput.bTestMode := bTestMode;
+fbMotorConveyor.MotorInput.bIsRuning := bIsRunning;
+fbPusherAxis.bTestMode := bTestMode;
+
+fbInfeedStopper_1.cylinderInput.bTestMode := bTestMode;
+fbEndStopper_1.cylinderInput.bTestMode := bTestMode;
+fbEndStopper_2.cylinderInput.bTestMode := bTestMode;
+
+fbMotorConveyor (); 
+fbPusherAxis();
+
+fbInfeedStopper_1(); fbInfeedStopper_1();
+fbEndStopper_1();
+fbEndStopper_2();
+
+
+]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="Pusher_PushBottlesOutToLineByLine" Id="{25ab075b-ca2e-407a-87d5-227a09f304eb}">
+      <Declaration><![CDATA[METHOD Pusher_PushBottlesOutToLineByLine : BOOL
+VAR_INPUT
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[fbPusherAxis.bActivateAxis :=TRUE; ]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="Pusher_PushOutPallet" Id="{022e49f9-0583-440c-afb8-ba8f8b162ea8}">
+      <Declaration><![CDATA[METHOD Pusher_PushOutPallet : BOOL
+VAR_INPUT
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[fbPusherAxis.bActivateAxis :=TRUE; ]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="PusherMoveAxisHome" Id="{9ca1271c-1b91-46db-8810-ec662bc34abf}">
+      <Declaration><![CDATA[METHOD PusherMoveAxisHome : BOOL
+VAR_INPUT
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[fbPusherAxis.bActivateAxis :=TRUE; ]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="Stop_all" Id="{95af7e44-b9ce-4764-aeec-fa6ba8130f8b}">
+      <Declaration><![CDATA[METHOD Stop_all : BOOL
+VAR_INPUT
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[fbMotorConveyor.Stop(); 											
+fbPusherAxis.bActivateAxis :=FALSE; 											
+   
+fbInfeedStopper_1.Stop(); 
+fbEndStopper_1.Stop();   
+fbEndStopper_2 .Stop();  ]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>
